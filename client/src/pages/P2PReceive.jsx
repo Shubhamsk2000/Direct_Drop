@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useSocket } from "../provider/SocketContext.jsx";
 import { useP2PReceiver } from "../hooks/useP2PReceiver.js";
 import { motion, AnimatePresence } from "framer-motion";
@@ -7,7 +8,10 @@ import { CheckCircle, Loader, FileDown, Inbox, Ban, AlertCircle, FolderOpen, Har
 
 const P2PReceive = ({ ownCode }) => {
   const { socket, connected, roomId, setRoomId, peerConnected, connectionError, setConnectionError } = useSocket();
-  const [code, setCode] = useState("");
+  // The sender's QR code links here with ?code=1234.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkCode = searchParams.get("code");
+  const [code, setCode] = useState(() => (/^\d{4}$/.test(linkCode ?? "") ? linkCode : ""));
 
   const {
     status,
@@ -70,6 +74,15 @@ const P2PReceive = ({ ownCode }) => {
       setRoomId(code);
     });
   };
+
+  // Opened from a QR code: join as soon as the server is reachable. The code is
+  // dropped from the URL so a refresh doesn't try to join it again.
+  useEffect(() => {
+    if (!connected || linkCode === null) return;
+    setSearchParams({}, { replace: true });
+    handleJoinRoom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per link
+  }, [connected, linkCode]);
 
   return (
     <div className="flex flex-col items-center max-w-2xl mx-auto">

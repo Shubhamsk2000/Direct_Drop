@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { WifiOff, AlertCircle, Copy, Check, RotateCcw } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { useSocket } from '../provider/SocketContext';
 
 /** "Code expires in m:ss", updated every second. */
@@ -117,8 +118,18 @@ const ConnectionStatus = ({
                             </div>
                         </div>
 
+                        {/* Opens the receive page with the code filled in (see P2PReceive) */}
+                        <div className="inline-block p-3 bg-white rounded-xl border border-gray-100 shadow-sm">
+                            <QRCodeSVG
+                                value={`${window.location.origin}/p2p/receive?code=${roomId}`}
+                                size={176}
+                                marginSize={2}
+                                title="Scan to receive files"
+                            />
+                        </div>
+
                         <p className="text-gray-500 font-medium">
-                            Share this code to connect
+                            Scan the QR code or share this code to connect
                         </p>
                         {codeExpiresAt && <CodeCountdown expiresAt={codeExpiresAt} />}
                     </div>
