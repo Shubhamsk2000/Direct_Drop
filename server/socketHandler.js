@@ -6,12 +6,15 @@
 export const RECOVERY_WINDOW_MS = 2 * 60 * 1000;
 const LEAVE_GRACE_MS = RECOVERY_WINDOW_MS + 5_000;
 const KEEPALIVE_INTERVAL_MS = 30_000;
+// How long a code can be used to join. Only runs while the room has no
+// receiver, so it never interrupts a connected session.
+const CODE_TTL_MS = 5 * 60 * 1000;
 
 // Disconnect reasons that mean "gone on purpose" – no grace period.
 const INTENTIONAL_DISCONNECTS = new Set(['client namespace disconnect', 'server namespace disconnect', 'server shutting down']);
 
 export default function socketHanlder(io) {
-    const rooms = new Map();       // code -> { sender, receiver }
+    const rooms = new Map();       // code -> { sender, receiver, expiryTimer }
     const userToRoom = new Map();  // socket id -> code
     const pendingLeaves = new Map(); // socket id -> timer (member offline, may reconnect)
 
@@ -23,6 +26,25 @@ export default function socketHanlder(io) {
         } while (rooms.has(code));
         return code;
     };
+
+    /** (Re)start the code's validity window. */
+    function startExpiry(code) {
+        const room = rooms.get(code);
+        clearTimeout(room.expiryTimer);
+        room.expiryTimer = setTimeout(() => expireRoom(code), CODE_TTL_MS);
+    }
+
+    /** Nobody joined in time: delete the room and tell the sender. */
+    function expireRoom(code) {
+        const room = rooms.get(code);
+        if (!room || room.receiver) return;
+        clearPendingLeave(room.sender);
+        userToRoom.delete(room.sender);
+        io.to(code).emit('room-expired', { reason: 'code-expired' });
+        io.in(code).socketsLeave(code);
+        rooms.delete(code);
+        console.log(`Room ${code} expired`);
+    }
 
     /**
      * Remove `socketId` from its room and tell the other member.
@@ -39,6 +61,7 @@ export default function socketHanlder(io) {
         if (!room) return;
 
         if (room.sender === socketId) {
+            clearTimeout(room.expiryTimer);
             io.to(code).except(socketId).emit('peer-disconnected', { roomClosed: true });
             if (room.receiver) {
                 clearPendingLeave(room.receiver);
@@ -48,8 +71,10 @@ export default function socketHanlder(io) {
             rooms.delete(code);
             console.log(`Room ${code} deleted (sender left)`);
         } else if (room.receiver === socketId) {
-            io.to(code).except(socketId).emit('peer-disconnected', { roomClosed: false });
             room.receiver = null;
+            // Give the receiver a fresh window to rejoin with the same code.
+            startExpiry(code);
+            io.to(code).except(socketId).emit('peer-disconnected', { roomClosed: false, expiresInMs: CODE_TTL_MS });
             console.log(`Receiver left room ${code}`);
         }
     }
@@ -98,13 +123,15 @@ export default function socketHanlder(io) {
             rooms.set(code, {
                 sender: socket.id,
                 receiver: null,
+                expiryTimer: null,
             });
+            startExpiry(code);
 
             userToRoom.set(socket.id, code);
 
             socket.join(code);
 
-            socket.emit('generated-code', code);
+            socket.emit('generated-code', code, { expiresInMs: CODE_TTL_MS });
             console.log(`User ${socket.id} created room: ${code}`);
         });
 
@@ -113,7 +140,7 @@ export default function socketHanlder(io) {
             if (!rooms.has(code)) {
                 reply({
                     success: false,
-                    message: 'Room not found. Please check the code and try again.'
+                    message: 'Code not found or expired. Please check it or ask the sender for a new one.'
                 });
                 return;
             }
@@ -139,6 +166,7 @@ export default function socketHanlder(io) {
 
             socket.join(code);
             room.receiver = socket.id;
+            clearTimeout(room.expiryTimer);
             userToRoom.set(socket.id, code);
 
             io.to(code).emit('peer-connected');

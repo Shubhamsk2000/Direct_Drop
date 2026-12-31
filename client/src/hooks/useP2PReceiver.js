@@ -27,6 +27,9 @@ export function useP2PReceiver(socket, roomId) {
     const [filesMetadata, setFilesMetadata] = useState([]);
     const [filesProgress, setFilesProgress] = useState([]);
     const [completedFiles, setCompletedFiles] = useState([]);
+    // Files received in earlier batches of this room, newest first:
+    // { key, name, size, savedAs }
+    const [previousFiles, setPreviousFiles] = useState([]);
     const [error, setError] = useState(null);
     // Where the current batch is stored: { kind: "directory" | "opfs" | "memory", warning }
     const [storageInfo, setStorageInfo] = useState(null);
@@ -61,8 +64,20 @@ export function useP2PReceiver(socket, roomId) {
         if (!socket || !roomId) {
             setStatus("idle");
             clearBatch();
+            setPreviousFiles([]);
             return;
         }
+
+        // The batch on screen: { files, received: [{ key, name, size, savedAs }] (newest first) }
+        let shownBatch = null;
+        let batchCount = 0;
+
+        /** Move the shown batch's received files to the history (unfinished ones are dropped). */
+        const archiveBatch = () => {
+            const received = shownBatch?.received ?? [];
+            shownBatch = null;
+            if (received.length > 0) setPreviousFiles((prev) => [...received, ...prev]);
+        };
 
         // One protocol receiver per room: it outlives individual peer connections,
         // so a batch interrupted by a connection drop can resume on the next one.
@@ -78,7 +93,11 @@ export function useP2PReceiver(socket, roomId) {
             },
             onBatchMetadata: (filesInfo, storage) => {
                 console.log("Receiver: metadata for", filesInfo.length, "files, storage:", storage.kind);
-                setFilesMetadata(filesInfo);
+                archiveBatch();
+                const batchKey = ++batchCount;
+                const files = filesInfo.map((file, i) => ({ ...file, key: `${batchKey}-${i}` }));
+                shownBatch = { files, received: [] };
+                setFilesMetadata(files);
                 setFilesProgress(filesInfo.map(() => 0));
                 setCompletedFiles([]);
                 setSavedNames({});
@@ -102,6 +121,12 @@ export function useP2PReceiver(socket, roomId) {
                     downloadBlob(result.blob, filename);
                 }
                 setCompletedFiles((prev) => [...prev, fileIndex]);
+                const file = shownBatch?.files[fileIndex];
+                if (file) {
+                    shownBatch.received.unshift({
+                        key: file.key, name: file.name, size: file.size, savedAs: result.savedAs,
+                    });
+                }
             },
             onAllComplete: () => setStatus("complete"),
             onError: (message) => {
@@ -170,6 +195,7 @@ export function useP2PReceiver(socket, roomId) {
                         // Keep the file list; the sender will send batch-resume.
                         setStatus("reconnecting");
                     } else {
+                        archiveBatch();
                         clearBatch();
                         setStatus("connected");
                     }
@@ -290,6 +316,7 @@ export function useP2PReceiver(socket, roomId) {
         filesMetadata,
         filesProgress,
         completedFiles,
+        previousFiles,
         error,
         cancelTransfer,
         storageInfo,

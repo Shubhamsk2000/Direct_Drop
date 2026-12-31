@@ -1,8 +1,10 @@
 import { ArrowUpDown } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import logo from '../assets/logo.png';
 
 const Navbar = () => {
+    const { pathname } = useLocation();
+
     return (
         <header className="px-6 py-4 md:px-8 ">
             <div className="flex items-center justify-between max-w-5xl mx-auto header-inner">
@@ -11,7 +13,7 @@ const Navbar = () => {
                     <span className="text-xl font-semibold text-primary">Direct Drop</span>
                 </Link>
                 <div>
-                    {location.pathname !== '/' ? (
+                    {pathname !== '/' ? (
                         <Link to="/" className="px-3 py-1 text-sm btn-outline">
                             Back to Home
                         </Link>
