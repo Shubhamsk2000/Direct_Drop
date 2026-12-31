@@ -25,8 +25,14 @@ import { TransferError, isCancellation, makeBatchId, RECONNECT_DELAYS_MS } from 
  * connection attempt has an id (`sid`) sent with its offer and candidates;
  * answers/candidates for any other attempt (e.g. replayed after a socket
  * reconnect) are ignored.
+ *
+ * `peerConnected` / `peerOffline` are the receiver's presence as known by
+ * SocketContext, needed when the receiver joined while this page wasn't open.
  */
-export function useP2PSender(socket, roomId) {
+export function useP2PSender(socket, roomId, { peerConnected, peerOffline }) {
+    const presenceRef = useRef(null);
+    presenceRef.current = { peerConnected, peerOffline };
+
     const [state, setState] = useState("idle");
     const [channelOpen, setChannelOpen] = useState(false);
     const [filesProgress, setFilesProgress] = useState([]);
@@ -362,6 +368,14 @@ export function useP2PSender(socket, roomId) {
             clearRetry,
             hasReceiver: () => receiverPresent,
         };
+
+        // The receiver joined while the send page was closed: connect now.
+        // If signaling is down, the offer is delivered once it recovers.
+        if (presenceRef.current.peerConnected) {
+            receiverPresent = true;
+            receiverOnline = !presenceRef.current.peerOffline;
+            connect();
+        }
 
         return () => {
             socket.off("peer-connected", onPeerConnected);

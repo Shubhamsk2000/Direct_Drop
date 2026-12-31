@@ -5,10 +5,20 @@ import { motion, AnimatePresence } from "framer-motion";
 import ConnectionStatus from "../components/ConnectionStatus.jsx";
 import { CheckCircle, FileUp, RefreshCw, X, Send, Loader, Ban } from "lucide-react";
 
+// Stable React key per picked File, so rows keep their identity when reordered.
+const fileKeys = new WeakMap();
+let nextFileKey = 0;
+const keyOf = (file) => {
+  if (!fileKeys.has(file)) fileKeys.set(file, ++nextFileKey);
+  return fileKeys.get(file);
+};
+
 const P2PSend = () => {
-  const { socket, roomId, setRoomId, connected, peerConnected, connectionError } = useSocket();
+  const { socket, roomId, setRoomId, setCodeExpiresAt, connected, peerConnected, peerOffline, connectionError, clearError } = useSocket();
   const [generatingCode, setGeneratingCode] = useState(false);
   const [files, setFiles] = useState([]);
+  // Files delivered in earlier batches of this room, newest first.
+  const [sentFiles, setSentFiles] = useState([]);
 
   const fileInputRef = useRef(null);
 
@@ -26,14 +36,44 @@ const P2PSend = () => {
     waitingForPeer,
     maxReconnectAttempts,
     canResume
-  } = useP2PSender(socket, roomId);
+  } = useP2PSender(socket, roomId, { peerConnected, peerOffline });
 
   // An interrupted batch keeps its progress on screen until it resumes or is discarded.
   const showProgress = transferState === "sending" || transferState === "reconnecting" || canResume;
   // Files can be edited whenever no batch is in flight or waiting to resume.
   const canEditFiles = !["sending", "complete", "reconnecting"].includes(transferState) && !canResume;
 
+  // Newest first: files still to send (in sending order, so the active one leads),
+  // then this batch's sent files, then those of earlier batches.
+  const batchFiles = files.map((file, index) => ({
+    file,
+    key: keyOf(file),
+    progress: filesProgress[index] || 0,
+    active: transferState === "sending" && index === currentFileIndex,
+    done: transferState === "complete" || (showProgress && filesProgress[index] === 100),
+  }));
+  const fileList = [
+    ...batchFiles.filter((item) => !item.done),
+    ...batchFiles.filter((item) => item.done).reverse(),
+    ...sentFiles.map((file) => ({ file, key: keyOf(file), progress: 100, done: true, sent: true })),
+  ];
+
+  // Show the top of the list when files are added or a batch starts.
+  const listRef = useRef(null);
+  const isSending = transferState === "sending";
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: 0 });
+  }, [files.length, isSending]);
+
+  // The history belongs to the room.
+  useEffect(() => {
+    if (!roomId) setSentFiles([]);
+  }, [roomId]);
+
   const handleReset = () => {
+    // Keep what was delivered on screen (progress is 100 only once acknowledged).
+    const delivered = files.filter((_, index) => filesProgress[index] === 100).reverse();
+    setSentFiles(prev => [...delivered, ...prev]);
     setFiles([]);
     resetTransfer();
   };
@@ -46,6 +86,7 @@ const P2PSend = () => {
 
   const handleCreateRoom = () => {
     if (!connected || roomId) return;
+    clearError();
     setGeneratingCode(true);
     socket.emit("create-room");
   };
@@ -53,22 +94,30 @@ const P2PSend = () => {
   useEffect(() => {
     if (!socket) return;
 
-    const handleGenerated = (code) => {
+    const handleGenerated = (code, { expiresInMs } = {}) => {
       setRoomId(code);
+      setCodeExpiresAt(expiresInMs ? Date.now() + expiresInMs : null);
       setGeneratingCode(false);
     };
 
     socket.on("generated-code", handleGenerated);
     return () => socket.off("generated-code", handleGenerated);
-  }, [socket, setRoomId]);
+  }, [socket, setRoomId, setCodeExpiresAt]);
 
   const handleFileChange = (e) => {
     const selectedFiles = Array.from(e.target.files || []);
-    setFiles(selectedFiles);
+    // Let the same file be picked again after it was removed.
+    e.target.value = "";
+    // Add on top of the current selection, skipping files that are already in it.
+    const fileKey = (f) => `${f.name}|${f.size}|${f.lastModified}`;
+    setFiles(prev => {
+      const existing = new Set(prev.map(fileKey));
+      return [...selectedFiles.filter(f => !existing.has(fileKey(f))), ...prev];
+    });
   };
 
-  const removeFile = (index) => {
-    setFiles(prev => prev.filter((_, i) => i !== index));
+  const removeFile = (file) => {
+    setFiles(prev => prev.filter((f) => f !== file));
   };
 
   const triggerFileInput = () => fileInputRef.current?.click();
@@ -176,69 +225,69 @@ const P2PSend = () => {
                           </button>
                         )}
                       </div>
+                    </div>
+                  )}
 
-                      <AnimatePresence>
-                        {files.map((file, index) => (
+                  {/* Fixed-height list: older files scroll instead of growing the page */}
+                  {fileList.length > 0 && (
+                    <motion.div
+                      ref={listRef}
+                      layoutScroll
+                      className={`relative max-h-96 overflow-y-auto overflow-x-hidden overscroll-contain space-y-3 pr-1 ${files.length === 0 ? "mt-6" : ""}`}
+                    >
+                      <AnimatePresence initial={false}>
+                        {fileList.map(({ file, key, progress, active, done, sent }) => (
                           <motion.div
-                            key={index}
-                            initial={{ opacity: 0, x: -20 }}
-                            animate={{ opacity: 1, x: 0 }}
+                            key={key}
+                            layout="position"
+                            initial={{ opacity: 0, y: -20 }}
+                            animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, x: 20 }}
-                            className="border rounded-lg p-4"
+                            className={`border rounded-lg p-4 ${done ? "bg-green-50 border-green-300" : "bg-white"}`}
                           >
-                            <div className="flex items-center justify-between mb-2">
-                              <div className="flex items-center gap-3 flex-1">
-                                <FileUp className="h-5 w-5 text-blue-500" />
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-3 flex-1 min-w-0">
+                                <FileUp className="h-5 w-5 text-blue-500 shrink-0" />
                                 <div className="flex-1 min-w-0">
                                   <p className="font-medium truncate">{file.name}</p>
                                   <p className="text-sm text-gray-500">
                                     {(file.size / 1024 / 1024).toFixed(2)} MB
+                                    {sent && " · Sent"}
                                   </p>
                                 </div>
                               </div>
 
-                              {canEditFiles && (
+                              {done ? (
+                                <CheckCircle className="h-5 w-5 text-green-600" />
+                              ) : canEditFiles ? (
                                 <button
-                                  onClick={() => removeFile(index)}
+                                  onClick={() => removeFile(file)}
                                   className="text-red-500 hover:bg-red-50 p-1 rounded"
                                 >
                                   <X className="h-5 w-5" />
                                 </button>
-                              )}
-
-                              {showProgress && (
-                                <div className="flex items-center gap-2">
-                                  {transferState === "sending" && index === currentFileIndex ? (
-                                    <span className="text-blue-600 text-sm font-medium">
-                                      Sending...
-                                    </span>
-                                  ) : filesProgress[index] === 100 ? (
-                                    <CheckCircle className="h-5 w-5 text-green-600" />
-                                  ) : (
-                                    <span className="text-gray-400 text-sm">Waiting</span>
-                                  )}
-                                </div>
-                              )}
-
-                              {transferState === "complete" && (
-                                <CheckCircle className="h-5 w-5 text-green-600" />
+                              ) : active ? (
+                                <span className="text-blue-600 text-sm font-medium">
+                                  Sending...
+                                </span>
+                              ) : (
+                                <span className="text-gray-400 text-sm">Waiting</span>
                               )}
                             </div>
 
                             {/* Progress bar */}
-                            {showProgress && (
-                              <div className="w-full bg-gray-200 rounded-full h-2 mt-2">
+                            {showProgress && !sent && (
+                              <div className="w-full bg-gray-200 rounded-full h-2 mt-4">
                                 <div
-                                  className={`h-2 rounded-full transition-all ${index === currentFileIndex ? 'bg-blue-600' : 'bg-green-600'
-                                    }`}
-                                  style={{ width: `${filesProgress[index] || 0}%` }}
+                                  className={`h-2 rounded-full transition-all ${done ? 'bg-green-600' : 'bg-blue-600'}`}
+                                  style={{ width: `${progress}%` }}
                                 />
                               </div>
                             )}
                           </motion.div>
                         ))}
                       </AnimatePresence>
-                    </div>
+                    </motion.div>
                   )}
                 </div>
 

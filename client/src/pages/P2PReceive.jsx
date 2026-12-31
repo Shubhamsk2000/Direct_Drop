@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSocket } from "../provider/SocketContext.jsx";
 import { useP2PReceiver } from "../hooks/useP2PReceiver.js";
 import { motion, AnimatePresence } from "framer-motion";
 import ConnectionStatus from "../components/ConnectionStatus.jsx";
 import { CheckCircle, Loader, FileDown, Inbox, Ban, AlertCircle, FolderOpen, HardDrive, AlertTriangle } from "lucide-react";
 
-const P2PReceive = () => {
+const P2PReceive = ({ ownCode }) => {
   const { socket, connected, roomId, setRoomId, peerConnected, connectionError, setConnectionError } = useSocket();
   const [code, setCode] = useState("");
 
@@ -14,6 +14,7 @@ const P2PReceive = () => {
     filesMetadata,
     filesProgress,
     completedFiles,
+    previousFiles,
     error: transferError,
     cancelTransfer,
     storageInfo,
@@ -23,6 +24,27 @@ const P2PReceive = () => {
     chooseSaveDirectory,
     clearSaveDirectory
   } = useP2PReceiver(socket, roomId);
+
+  // Newest first: files still to come (the active one leads, since they arrive in
+  // order), then this batch's received files, then those of earlier batches.
+  const batchFiles = filesMetadata.map((file, index) => ({
+    ...file,
+    savedAs: savedNames[index],
+    progress: filesProgress[index] || 0,
+    done: completedFiles.includes(index),
+  }));
+  const fileList = [
+    ...batchFiles.filter((file) => !file.done),
+    ...batchFiles.filter((file) => file.done).reverse(),
+    ...previousFiles.map((file) => ({ ...file, progress: 100, done: true })),
+  ];
+
+  // Show the top of the list when a new batch starts.
+  const listRef = useRef(null);
+  const batchKey = filesMetadata[0]?.key;
+  useEffect(() => {
+    if (batchKey) listRef.current?.scrollTo({ top: 0 });
+  }, [batchKey]);
 
   // The folder applies to the next batch, so don't offer changes mid-transfer.
   const showSaveLocation = canChooseDirectory && peerConnected && status !== "receiving" && status !== "reconnecting";
@@ -34,6 +56,10 @@ const P2PReceive = () => {
 
   const handleJoinRoom = () => {
     if (!connected || code.length !== 4) return;
+    if (code === ownCode) {
+      setConnectionError("That's your own code. Enter it on the receiving device instead.");
+      return;
+    }
     setConnectionError(null);
     socket.emit("join-room", code, (response) => {
       if (!response.success) {
@@ -193,11 +219,11 @@ const P2PReceive = () => {
             )}
 
             {/* Show all files when metadata arrives */}
-            {filesMetadata.length > 0 && (
+            {fileList.length > 0 && (
               <div className="space-y-4">
                 <div className="flex justify-between items-center">
                   <h3 className="font-semibold text-lg">
-                    Incoming Files ({filesMetadata.length})
+                    Incoming Files ({fileList.length})
                   </h3>
                   {(status === "receiving" || status === "reconnecting") && (
                     <button
@@ -217,61 +243,68 @@ const P2PReceive = () => {
                   )}
                 </div>
 
-                <AnimatePresence>
-                  {filesMetadata.map((file, index) => (
-                    <motion.div
-                      key={index}
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: index * 0.1 }}
-                      className={`border rounded-lg p-4 ${completedFiles.includes(index)
-                        ? 'bg-green-50 border-green-300'
-                        : 'bg-white'
-                        }`}
-                    >
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center gap-3 flex-1">
-                          <FileDown className="h-6 w-6 text-blue-500" />
-                          <div className="flex-1 min-w-0">
-                            <p className="font-medium truncate">{file.name}</p>
-                            <p className="text-sm text-gray-500">
-                              {(file.size / 1024 / 1024).toFixed(2)} MB
-                              {savedNames[index] && (
-                                <span className="ml-2 inline-flex items-center gap-1 text-green-700">
-                                  <HardDrive className="h-3.5 w-3.5" />
-                                  Saved as {savedNames[index]}
-                                </span>
-                              )}
-                            </p>
+                {/* Fixed-height list: older files scroll instead of growing the page */}
+                <motion.div
+                  ref={listRef}
+                  layoutScroll
+                  className="relative max-h-96 overflow-y-auto overscroll-contain space-y-3 pr-1"
+                >
+                  <AnimatePresence initial={false}>
+                    {fileList.map((file) => (
+                      <motion.div
+                        key={file.key}
+                        layout="position"
+                        initial={{ opacity: 0, y: -20 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className={`border rounded-lg p-4 ${file.done
+                          ? 'bg-green-50 border-green-300'
+                          : 'bg-white'
+                          }`}
+                      >
+                        <div className="flex items-center justify-between gap-3 mb-3">
+                          <div className="flex items-center gap-3 flex-1 min-w-0">
+                            <FileDown className="h-6 w-6 text-blue-500 shrink-0" />
+                            <div className="flex-1 min-w-0">
+                              <p className="font-medium truncate">{file.name}</p>
+                              <p className="text-sm text-gray-500">
+                                {(file.size / 1024 / 1024).toFixed(2)} MB
+                                {file.savedAs && (
+                                  <span className="ml-2 inline-flex items-center gap-1 text-green-700">
+                                    <HardDrive className="h-3.5 w-3.5" />
+                                    Saved as {file.savedAs}
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div>
+                            {file.done ? (
+                              <CheckCircle className="h-6 w-6 text-green-600" />
+                            ) : file.progress > 0 ? (
+                              <span className="text-blue-600 font-medium">
+                                {file.progress.toFixed(0)}%
+                              </span>
+                            ) : (
+                              <span className="text-gray-400 text-sm">Waiting...</span>
+                            )}
                           </div>
                         </div>
 
-                        <div>
-                          {completedFiles.includes(index) ? (
-                            <CheckCircle className="h-6 w-6 text-green-600" />
-                          ) : filesProgress[index] > 0 ? (
-                            <span className="text-blue-600 font-medium">
-                              {filesProgress[index].toFixed(0)}%
-                            </span>
-                          ) : (
-                            <span className="text-gray-400 text-sm">Waiting...</span>
-                          )}
+                        {/* Progress Bar */}
+                        <div className="w-full bg-gray-200 rounded-full h-2">
+                          <div
+                            className={`h-2 rounded-full transition-all ${file.done
+                              ? 'bg-green-600'
+                              : 'bg-blue-600'
+                              }`}
+                            style={{ width: `${file.progress}%` }}
+                          />
                         </div>
-                      </div>
-
-                      {/* Progress Bar */}
-                      <div className="w-full bg-gray-200 rounded-full h-2">
-                        <div
-                          className={`h-2 rounded-full transition-all ${completedFiles.includes(index)
-                            ? 'bg-green-600'
-                            : 'bg-blue-600'
-                            }`}
-                          style={{ width: `${filesProgress[index] || 0}%` }}
-                        />
-                      </div>
-                    </motion.div>
-                  ))}
-                </AnimatePresence>
+                      </motion.div>
+                    ))}
+                  </AnimatePresence>
+                </motion.div>
               </div>
             )}
 

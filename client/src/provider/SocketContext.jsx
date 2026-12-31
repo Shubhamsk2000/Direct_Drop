@@ -7,6 +7,13 @@ const SocketContext = createContext(null);
 // network drop the server keeps our room for (connection state recovery).
 const INTENTIONAL_DISCONNECTS = new Set(['io client disconnect', 'io server disconnect']);
 
+const CODE_EXPIRED_MESSAGE = "The code expired because nobody joined within 5 minutes. Generate a new one.";
+
+/**
+ * One socket and its room. The sender and the receiver each get their own
+ * provider (see main.jsx and App.jsx), so their rooms never mix; useSocket()
+ * returns the nearest one.
+ */
 export const SocketProvider = ({ children }) => {
     // Kept in state (not a ref) so consumers re-render once the socket exists.
     const [socket, setSocket] = useState(null);
@@ -19,11 +26,15 @@ export const SocketProvider = ({ children }) => {
     const [reconnecting, setReconnecting] = useState(false);
     const [connectionError, setConnectionError] = useState(null);
     const [roomId, setRoomId] = useState(null);
+    // Local time at which the sender's code stops being joinable (null = unknown).
+    const [codeExpiresAt, setCodeExpiresAt] = useState(null);
     const roomIdRef = useRef(null);
     roomIdRef.current = roomId;
 
     useEffect(() => {
         const s = io(import.meta.env.VITE_BACKEND_URL, {
+            // The server allows one room per socket, so never share a connection.
+            forceNew: true,
             // Keep trying: a recovered socket keeps its room and resumes transfers.
             reconnectionAttempts: Infinity,
             reconnectionDelay: 1000,
@@ -44,12 +55,13 @@ export const SocketProvider = ({ children }) => {
             setConnectionError(null);
         };
         // Server payload: { roomClosed: boolean } — true when the sender left.
-        const onPeerDisconnected = ({ roomClosed } = {}) => {
+        const onPeerDisconnected = ({ roomClosed, expiresInMs } = {}) => {
             setPeerConnected(false);
             setPeerOffline(false);
             if (roomClosed) {
                 closeRoom("The sender disconnected, so the room was closed.");
             } else {
+                setCodeExpiresAt(expiresInMs ? Date.now() + expiresInMs : null);
                 setConnectionError("The receiver disconnected. Waiting for them to rejoin…");
             }
         };
@@ -61,8 +73,10 @@ export const SocketProvider = ({ children }) => {
             setPeerOffline(false);
             setConnectionError(null);
         };
-        const onRoomExpired = () => {
-            closeRoom("You were offline too long, so the session ended.");
+        const onRoomExpired = ({ reason } = {}) => {
+            closeRoom(reason === "code-expired"
+                ? CODE_EXPIRED_MESSAGE
+                : "You were offline too long, so the session ended.");
         };
         const onConnect = () => {
             setConnected(true);
@@ -135,6 +149,16 @@ export const SocketProvider = ({ children }) => {
         setConnectionError(null);
     }, [socket]);
 
+    // The server expires the code and tells us; this covers being offline then.
+    useEffect(() => {
+        if (!roomId || !codeExpiresAt || peerConnected) return;
+        const timer = setTimeout(() => {
+            resetRoom();
+            setConnectionError(CODE_EXPIRED_MESSAGE);
+        }, Math.max(0, codeExpiresAt - Date.now()));
+        return () => clearTimeout(timer);
+    }, [roomId, codeExpiresAt, peerConnected, resetRoom]);
+
     const clearError = useCallback(() => {
         setConnectionError(null);
     }, []);
@@ -148,10 +172,12 @@ export const SocketProvider = ({ children }) => {
         connectionError,
         roomId,
         setRoomId,
+        codeExpiresAt,
+        setCodeExpiresAt,
         resetRoom,
         clearError,
         setConnectionError
-    }), [socket, connected, reconnecting, peerConnected, peerOffline, connectionError, roomId, resetRoom, clearError]);
+    }), [socket, connected, reconnecting, peerConnected, peerOffline, connectionError, roomId, codeExpiresAt, resetRoom, clearError]);
 
     return (
         <SocketContext.Provider value={values}>

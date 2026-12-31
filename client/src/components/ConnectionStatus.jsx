@@ -1,6 +1,24 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { WifiOff, AlertCircle, Copy, Check, RotateCcw } from 'lucide-react';
 import { useSocket } from '../provider/SocketContext';
+
+/** "Code expires in m:ss", updated every second. */
+const CodeCountdown = ({ expiresAt }) => {
+    const [now, setNow] = useState(() => Date.now());
+
+    useEffect(() => {
+        setNow(Date.now());
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, [expiresAt]);
+
+    const seconds = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+    return (
+        <p className="text-sm text-gray-400">
+            Code expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
+        </p>
+    );
+};
 
 const ConnectionStatus = ({
     connected,
@@ -9,7 +27,7 @@ const ConnectionStatus = ({
     connectionError,
     isSender
 }) => {
-    const { resetRoom } = useSocket();
+    const { resetRoom, codeExpiresAt } = useSocket();
     const [copied, setCopied] = useState(false);
 
     const handleCopy = async () => {
@@ -102,6 +120,7 @@ const ConnectionStatus = ({
                         <p className="text-gray-500 font-medium">
                             Share this code to connect
                         </p>
+                        {codeExpiresAt && <CodeCountdown expiresAt={codeExpiresAt} />}
                     </div>
                 </div>
             )}
